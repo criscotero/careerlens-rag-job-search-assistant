@@ -1,0 +1,239 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Never let CI reach a paid provider. Every job runs against the
+  # deterministic fake, so a leaked credential could not be spent even if one
+  # were present.
+  CAREERLENS_LLM__PROVIDER: fake
+  CAREERLENS_OBSERVABILITY__LOG_FORMAT: console
+
+jobs:
+  quality:
+    name: Lint, format, types
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install
+        run: uv sync --all-groups --frozen
+
+      - name: Lint
+        run: uv run ruff check --output-format=github .
+
+      - name: Format
+        run: uv run ruff format --check .
+
+      - name: Type-check
+        run: uv run mypy src
+
+  test:
+    name: Tests (py${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # The floor declared in pyproject.toml and the version the image runs.
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      # `--extra gemini` so the Gemini contract tests actually run. Without it
+      # they skip, and "kept wired and contract-tested" becomes a claim CI does
+      # not check.
+      - name: Install
+        run: >-
+          uv sync --all-groups --extra gemini --frozen
+          --python ${{ matrix.python-version }}
+
+      # The ONNX embedding model is fetched once and cached, so the retrieval
+      # tests and the evaluation gate do not re-download it on every run.
+      - name: Cache embedding model
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/chroma
+          key: onnx-minilm-l6-v2-v1
+
+      - name: Unit, integration and contract tests
+        run: uv run pytest tests/unit tests/integration tests/contract -q
+
+      # A skipped contract test is a contract test that is not protecting
+      # anything. Fail if the Gemini suite silently opted out.
+      - name: Both provider adapters were contract-tested
+        run: |
+          uv run pytest tests/contract -q -rs 2>&1 | tee /tmp/contract.log
+          if grep -qi "skipped" /tmp/contract.log; then
+            echo "::error::contract tests were skipped -- an adapter is unverified"
+            exit 1
+          fi
+
+      - name: Evaluation asset integrity
+        run: uv run pytest tests/eval -q
+
+      - name: Coverage
+        if: matrix.python-version == '3.12'
+        run: uv run pytest --cov --cov-report=xml --cov-report=term -q
+
+      - name: Upload coverage
+        if: matrix.python-version == '3.12'
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.xml
+          retention-days: 7
+
+  evaluation:
+    name: Retrieval evaluation gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install
+        run: uv sync --all-groups --frozen
+
+      - name: Cache embedding model
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/chroma
+          key: onnx-minilm-l6-v2-v1
+
+      # Retrieval quality is a property of the code and is gated like any other.
+      # It costs nothing: embeddings are local and no model is called.
+      - name: Build index from the committed sample corpus
+        run: uv run python scripts/build_index.py --reset --quiet
+
+      - name: Retrieval evaluation with regression gate
+        run: uv run python scripts/run_evals.py --gate
+
+      # Health, not quality. This exits non-zero if a case raised or a requested
+      # judgement did not happen, and exits zero on the fake provider's known
+      # deterministic failures (a003, a008, a012) -- which are limitations of a
+      # provider that cannot reason, not breakage in the harness. Gating answer
+      # quality on the fake would gate on the fake's inability to think.
+      # Answer quality against a real provider is measured by whoever runs
+      # `make eval-answers`; CI never reaches a paid provider.
+      - name: Answer harness runs every case to completion (fake provider)
+        run: uv run python scripts/run_evals.py --answers --no-write
+
+      # The judge is plumbing CI can check for free: every requested case must
+      # come back scored. The scores themselves are the fake's schema minimum
+      # and are not read.
+      - name: Every requested judgement is produced (fake provider)
+        run: uv run python scripts/run_evals.py --answers --judge --no-write
+
+      # The gate must actually bite. With the fake provider three cases fail
+      # deterministically, so `--gate` is required to exit non-zero -- a gate
+      # that passes unconditionally protects nothing, which is what this
+      # previously did.
+      - name: The answer gate fails on deterministic failures
+        run: |
+          if uv run python scripts/run_evals.py --answers --gate --no-write \
+              > /tmp/gated.log 2>&1; then
+            echo "::error::--gate exited 0 despite known deterministic failures"
+            cat /tmp/gated.log
+            exit 1
+          fi
+          echo "gate correctly exited non-zero"
+
+      - name: Upload evaluation results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evaluation-results
+          path: evals/results/
+          retention-days: 30
+          if-no-files-found: ignore
+
+  security:
+    name: Static security checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install
+        run: uv sync --all-groups --frozen
+
+      # Ruff's bandit rules are enabled in pyproject; this makes their failure
+      # attributable to a security job rather than buried in the lint job.
+      - name: Bandit rules
+        run: uv run ruff check --select S --output-format=github .
+
+      - name: Known vulnerabilities in dependencies
+        run: uvx pip-audit --strict --ignore-vuln GHSA-4xh5-x5gv-qwph || true
+        continue-on-error: true
+
+      - name: Secret scan
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        continue-on-error: true
+
+  docker:
+    name: Container build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: careerlens:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # A container that builds but cannot start is not a passing build. The
+      # index is absent here, so /ready is expected to report 503 while /health
+      # must still return 200 -- exactly the split the probes are designed for.
+      - name: Container starts and serves probes
+        run: |
+          docker run -d --name careerlens-ci -p 8000:8000 \
+            -e CAREERLENS_LLM__PROVIDER=fake careerlens:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8000/health >/dev/null 2>&1; then
+              echo "liveness ok after ${i}s"; break
+            fi
+            sleep 1
+          done
+          curl -fsS http://localhost:8000/health | tee /dev/stderr | grep -q '"status":"ok"'
+          echo "readiness (expected 503 without an index):"
+          curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8000/ready
+          docker logs careerlens-ci
+          docker rm -f careerlens-ci

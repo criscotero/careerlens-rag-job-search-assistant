@@ -1,0 +1,46 @@
+# Fast checks only. Anything slower than a couple of seconds belongs in CI --
+# a pre-commit hook people routinely skip with `--no-verify` is worse than none.
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-toml
+      - id: check-json
+        exclude: ^evals/datasets/  # JSONL, not JSON
+      - id: check-merge-conflict
+      - id: check-case-conflict
+      - id: mixed-line-ending
+      # The corpus is git-ignored; this catches an accidental `git add -f`
+      # before it becomes a 76 MB object in history.
+      - id: check-added-large-files
+        args: ["--maxkb=2048"]
+      - id: detect-private-key
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.8.4
+    hooks:
+      - id: ruff
+        args: [--fix, --exit-non-zero-on-fix]
+      - id: ruff-format
+
+  - repo: local
+    hooks:
+      # Prompt templates validate their own declared inputs at load time, so
+      # loading the registry is a complete check and takes milliseconds.
+      - id: prompt-registry
+        name: prompt templates load and validate
+        entry: uv run python -c "from careerlens.llm.prompts import get_registry; r=get_registry(); print(f'{len(r)} prompts ok')"
+        language: system
+        pass_filenames: false
+        files: ^src/careerlens/llm/prompts/
+
+      - id: golden-datasets
+        name: evaluation datasets parse
+        entry: uv run python -c "from careerlens.config import get_settings; from careerlens.evaluation import load_retrieval_cases, load_answer_cases; s=get_settings(); print(len(load_retrieval_cases(s.evaluation.dataset_dir/'retrieval_golden.jsonl')), len(load_answer_cases(s.evaluation.dataset_dir/'answer_golden.jsonl')), 'cases ok')"
+        language: system
+        pass_filenames: false
+        files: ^evals/datasets/

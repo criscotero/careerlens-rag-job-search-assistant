@@ -1,0 +1,63 @@
+# Application-level defaults.
+#
+# Everything here is overridable by environment variables using the
+# CAREERLENS_ prefix and `__` as the nesting delimiter, e.g.
+#   CAREERLENS_API__RATE_LIMIT_PER_MINUTE=120
+#
+# No secrets. Ever. Secrets come from the environment only.
+
+environment: local
+
+# Path to the corpus used by `make ingest`. The committed sample keeps a clean
+# checkout reproducible; point this at the full export to index everything.
+corpus_path: data/samples/jobs_sample.csv
+index_dir: chroma
+
+api:
+  host: 0.0.0.0
+  port: 8000
+  # Empty in the committed config: local development runs unauthenticated.
+  # Production start-up refuses an empty list (see Settings._production_invariants).
+  api_keys: []
+  cors_origins:
+    - http://localhost:8000
+  # 30 req/min/caller. Each request can trigger several LLM calls, so this is a
+  # cost control as much as an abuse control.
+  rate_limit_per_minute: 30
+  rate_limit_burst: 10
+  max_request_bytes: 1048576      # 1 MiB JSON body
+  max_upload_bytes: 10485760      # 10 MiB resume PDF
+  request_timeout_s: 90.0
+  graceful_shutdown_s: 10.0
+
+observability:
+  log_level: INFO
+  # `console` locally, `json` in containers. Overridden in the Dockerfile.
+  log_format: console
+  # Prompts contain resume text. Enabling this is a deliberate privacy decision
+  # and is refused in production.
+  log_prompts: false
+  metrics_enabled: true
+  metrics_endpoint_enabled: true
+  service_name: careerlens
+
+security:
+  max_resume_chars: 20000
+  max_query_chars: 2000
+  sanitize_retrieved_documents: true
+  redact_pii_in_logs: true
+  # A cited posting that was not retrieved is a hallucination. Fail the answer
+  # rather than show it.
+  enforce_citation_grounding: true
+
+agent:
+  enabled: true
+  # The only justified agentic task here is "find a role, then write a letter
+  # about it", which needs at most 2 tool calls. 4 iterations leaves room for
+  # one recovery from a bad tool call and nothing more.
+  max_iterations: 4
+  max_wall_clock_s: 45.0
+  max_tool_calls: 6
+  allowed_tools:
+    - search_jobs
+    - draft_cover_letter

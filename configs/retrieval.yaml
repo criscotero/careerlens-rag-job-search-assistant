@@ -1,0 +1,112 @@
+# Retrieval and chunking.
+#
+# The values here are the ones the retrieval evaluation actually measures.
+# `make eval-retrieval` reports Recall@k / MRR / nDCG for whatever is set here,
+# and `scripts/benchmark.py --sweep` compares variants, so none of these are
+# arbitrary defaults -- change one and re-run the evaluation.
+
+chunking:
+  # 1200 characters is roughly one section of a job posting (requirements,
+  # responsibilities, benefits). The previous 500 split mid-requirement, which
+  # is what made retrieved context read as fragments.
+  chunk_size: 1200
+  chunk_overlap: 150
+  min_chunk_chars: 200
+  # Cleaned descriptions below this are scraping artefacts, not postings.
+  min_document_chars: 280
+
+retrieval:
+  # all-MiniLM-L6-v2 rather than paraphrase-MiniLM-L6-v2: the paraphrase models
+  # are trained for symmetric sentence similarity, and a short query against a
+  # long posting is an asymmetric task. See docs/decisions/0004.
+  embedding_model: all-MiniLM-L6-v2
+  # `onnx` runs the same weights through onnxruntime (~50 MB) instead of torch
+  # (~2.5 GB). `sentence-transformers` is available behind an extra.
+  embedding_backend: onnx
+  embedding_dim: 384
+  embedding_batch_size: 64
+
+  collection: job_postings
+  distance: cosine
+
+  # Wide candidate pools, narrow final answer. Fusion and consolidation need
+  # material to work with; the generator does not.
+  hybrid_enabled: true
+  dense_candidates: 60
+  lexical_candidates: 60
+  rrf_k: 60
+
+  # Postings, not chunks. Chunk-level top-k let a single verbose posting occupy
+  # every slot; consolidating to postings is what fixed result diversity.
+  top_k_jobs: 6
+  # 3, from `scripts/benchmark.py --sweep-k`. Measured on the 38-query set:
+  #   1 chunk/job   P@5 0.606   nDCG@5 0.699   MRR 0.934
+  #   2 chunks/job  P@5 0.612   nDCG@5 0.706   MRR 0.916
+  #   3 chunks/job  P@5 0.647   nDCG@5 0.717   MRR 0.902   <- chosen
+  #   4 chunks/job  P@5 0.635   nDCG@5 0.705   MRR 0.887
+  #
+  # A genuine trade, not a clean win: 1 chunk/job gives the best MRR and 3 gives
+  # the best P@5 and nDCG@5. The choice favours nDCG@5, which is graded and
+  # position-aware across the whole page, over MRR, which only sees the first
+  # relevant hit -- a user comparing six options is served by the whole page.
+  # A second and third chunk add corroborating evidence; a fourth starts pulling
+  # in boilerplate (benefits, EEO statements) that dilutes it.
+  max_chunks_per_job: 3
+  min_relevance_score: 0.0
+
+  # Relevance floors on dense cosine similarity: the mechanism that lets
+  # retrieval return *nothing*. Without them the evaluation showed both
+  # expect-empty golden queries returning a full page of software jobs, because
+  # a nearest-neighbour search always has a nearest neighbour.
+  #
+  # These values are set from measurement, and the measurement showed the
+  # threshold cannot do the whole job. Top-1 similarity on this corpus:
+  #
+  #   clearly out of domain    0.20 - 0.37   sourdough, hiking, veterinary,
+  #                                          "underwater welding"
+  #   ---------------------------------- 0.40 (the floor) -------------------
+  #   ambiguous                0.48 - 0.52   "summer internship for students"
+  #                                          (13 real matches, sim 0.488) and
+  #                                          "quantum computing research
+  #                                          scientist" (0 real matches, 0.490)
+  #   clearly in domain        0.52 - 0.79
+  #
+  # The two ambiguous queries are 0.002 apart on dense similarity, and BM25
+  # ranks the *nonsense* one higher (10.8 vs 9.9). No threshold on either signal
+  # separates them, so the floor is set at 0.40 -- low enough to never discard a
+  # real query, which is the failure that matters most here.
+  #
+  # The 0.40-0.55 band is handled by a different mechanism entirely: the
+  # generator sees the actual postings and sets `insufficient_context` when they
+  # do not support an answer. That is a judgement about content, which a score
+  # cannot make. See docs/evaluation.md.
+  #
+  # Corpus- and embedder-specific. Re-measure after changing either.
+  min_query_similarity: 0.40
+  min_job_similarity: 0.35
+
+  # Reranking is OFF by default, because it was measured and did not earn its
+  # cost. `scripts/benchmark.py --ablation`, 21 scored golden queries:
+  #
+  #   hybrid (RRF)          P@1 0.853   nDCG@5 0.717   MRR 0.902    p95   57 ms
+  #   hybrid + MMR rerank   P@1 0.853   nDCG@5 0.712   MRR 0.902    p95  785 ms
+  #
+  # 14x the latency for a difference inside the noise of a 34-query set. The
+  # reason is that MMR was added to fix result diversity -- six slots filled by
+  # one verbose posting -- and posting-level consolidation had already fixed it:
+  # distinct postings per query is 9.7 with reranking and 9.7 without.
+  #
+  # The code is kept, tested, and one config flag away. It would become worth
+  # enabling if the corpus grew enough that near-duplicate postings from
+  # staffing agencies started crowding the top-k again, which the
+  # mean_distinct_jobs metric would show.
+  rerank_enabled: false
+  mmr_lambda: 0.7
+  # Candidates entering MMR when it is enabled. Reranking embeds each one, so
+  # this is the dominant latency term: 20 costs ~750 ms, the full fused pool
+  # ~1.5 s, and no top-6 result differed between them.
+  rerank_candidates: 20
+
+  # Bounds the retrieved-context block. At ~4 chars/token this is ~2.2k tokens,
+  # which keeps a full request comfortably inside the per-request token budget.
+  context_char_budget: 9000

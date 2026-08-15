@@ -1,0 +1,47 @@
+# Keep the build context small and the image free of anything not needed at
+# runtime. The .venv exclusion matters most: copying a host virtualenv into the
+# context is slow and would shadow the one built inside the image.
+
+.git/
+.github/
+.venv/
+venv/
+
+# Generated artefacts
+chroma/
+chroma_db/
+*.sqlite3
+evals/results/
+htmlcov/
+coverage.xml
+.coverage*
+
+# The full corpus is mounted or rebuilt, never baked in.
+data/raw/
+dataset/
+*.zip
+
+# Caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
+
+# Not needed at runtime
+tests/
+docs/
+Makefile
+docker-compose.yml
+Dockerfile
+.pre-commit-config.yaml
+.env
+.env.*
+!.env.example
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+*.swp

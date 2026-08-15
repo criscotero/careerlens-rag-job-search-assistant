@@ -1,0 +1,90 @@
+# Model registry and routing.
+#
+# Application code never names a model. It asks for a *role* ("extract",
+# "answer", "draft", "judge") and routing resolves the role to one of the
+# entries below. Swapping a model, or A/B-ing two of them, is a config change.
+#
+# Prices are USD per 1M tokens, provider list price. They are recorded here so
+# that cost accounting is reproducible offline and unit-testable; they will
+# drift. See docs/cost.md for the refresh procedure and the date they were
+# taken.
+
+llm:
+  provider: openai
+
+  roles:
+    # Structured extraction from resumes and queries. Small, cheap, schema-
+    # constrained; a frontier model buys nothing measurable here.
+    extract: gpt-4o-mini
+    # Grounded answer synthesis over retrieved postings.
+    answer: gpt-4o-mini
+    # Cover-letter drafting: the one place where prose quality is the product.
+    draft: gpt-4o-mini
+    # LLM-as-judge for offline evaluation only. Never on the request path, so a
+    # stronger and more expensive model is affordable here.
+    judge: gpt-4o
+
+  temperature: 0.0
+  max_output_tokens: 1024
+  request_timeout_s: 30.0
+  max_attempts: 3
+  backoff_base_s: 0.5
+  backoff_max_s: 8.0
+  request_token_budget: 60000
+  request_cost_budget_usd: 0.10
+  cache_enabled: true
+  cache_max_entries: 512
+  max_concurrency: 8
+
+models:
+  gpt-4o-mini:
+    provider: openai
+    model: gpt-4o-mini
+    context_window: 128000
+    max_output_tokens: 16384
+    input_usd_per_mtok: 0.15
+    output_usd_per_mtok: 0.60
+    supports_structured_output: true
+    supports_tools: true
+    notes: >-
+      Default for every request-path role. Combined with strict JSON schemas and
+      a hybrid retriever, the measured quality gap to gpt-4o on this task did not
+      justify ~17x the input cost. See docs/evaluation.md.
+
+  gpt-4o:
+    provider: openai
+    model: gpt-4o
+    context_window: 128000
+    max_output_tokens: 16384
+    input_usd_per_mtok: 2.50
+    output_usd_per_mtok: 10.00
+    supports_structured_output: true
+    supports_tools: true
+    notes: >-
+      Offline judge, and the escalation target if answer-quality gates regress.
+
+  gemini-2.0-flash:
+    provider: gemini
+    model: gemini-2.0-flash
+    context_window: 1048576
+    max_output_tokens: 8192
+    input_usd_per_mtok: 0.10
+    output_usd_per_mtok: 0.40
+    supports_structured_output: true
+    supports_tools: true
+    notes: >-
+      Second provider, kept wired and contract-tested so that an OpenAI outage
+      is a config change rather than a code change. Requires the `gemini` extra.
+
+  fake:
+    provider: fake
+    model: fake
+    context_window: 128000
+    max_output_tokens: 4096
+    input_usd_per_mtok: 0.0
+    output_usd_per_mtok: 0.0
+    supports_structured_output: true
+    supports_tools: true
+    notes: >-
+      Deterministic in-process provider. Backs the unit/integration suites and
+      `make demo` so the whole system is runnable with no credentials.

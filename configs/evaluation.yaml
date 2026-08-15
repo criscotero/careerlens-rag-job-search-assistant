@@ -1,0 +1,40 @@
+# Evaluation harness configuration.
+#
+# Retrieval evaluation is deterministic and free: it runs local embeddings
+# against the committed golden set and gates CI. Answer evaluation needs a
+# provider key and is therefore a separate, manually triggered workflow.
+
+evaluation:
+  dataset_dir: evals/datasets
+  results_dir: evals/results
+
+  retrieval_k_values: [1, 3, 5, 10]
+
+  # Regression gates, set from the measured baseline with headroom -- not
+  # aspirationally. Measured on the committed sample corpus, 34 scored queries
+  # (4 of the 38 are expect-empty and carry no ranking metrics):
+  #
+  #   recall@5   0.288     gate 0.25
+  #   MRR        0.902     gate 0.85
+  #   P@1        0.853
+  #   nDCG@5     0.717
+  #
+  # These are slightly below the first 23-query baseline (recall@5 0.309,
+  # MRR 0.935) because the second batch of queries is harder, not because
+  # retrieval regressed. They are also more trustworthy: with 34 scored queries
+  # a single case flipping moves a macro-averaged metric by ~3% rather than ~5%.
+  #
+  # recall@5 is low in absolute terms and that is expected, not a defect: the
+  # set averages 16.2 relevant postings per query, so the ceiling on recall@5
+  # is about 0.31. Precision@1 and MRR describe what a user experiences.
+  # See docs/evaluation.md.
+  #
+  # Headroom absorbs run-to-run variation from re-chunking and from
+  # regenerating the sample corpus. Tighten after a deliberate improvement so
+  # the gate tracks the real baseline.
+  min_recall_at_5: 0.25
+  min_mrr: 0.85
+
+  # Offline judge role, resolved through configs/models.yaml. Never used on the
+  # request path.
+  judge_role: judge

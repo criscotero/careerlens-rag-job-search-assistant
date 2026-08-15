@@ -1,0 +1,67 @@
+# Local stack: the API plus a one-shot job that builds the index into the shared
+# volume before the API starts.
+#
+# Two services, not five. There is no separate vector-database container because
+# Chroma runs embedded, no Redis because there is no cache or shared state that
+# needs one, and no Postgres because nothing is persisted beyond the index. Each
+# of those would be infrastructure without a requirement -- see
+# docs/decisions/0005.
+
+services:
+  # Builds the retrieval index into the shared volume, then exits. The API waits
+  # for it to complete successfully, so a fresh `docker compose up` produces a
+  # working system rather than one that 503s until someone runs a script.
+  indexer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    # `--skip-if-current` so a repeat `docker compose up` starts in seconds
+    # instead of re-embedding an unchanged corpus. The fingerprint decides;
+    # change the embedder or chunking and it rebuilds automatically.
+    command: ["careerlens", "index", "--skip-if-current"]
+    environment:
+      CAREERLENS_INDEX_DIR: /data/chroma
+      CAREERLENS_OBSERVABILITY__LOG_FORMAT: console
+    volumes:
+      - index-data:/data
+    restart: "no"
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      indexer:
+        condition: service_completed_successfully
+    ports:
+      - "8000:8000"
+    environment:
+      CAREERLENS_ENVIRONMENT: local
+      CAREERLENS_INDEX_DIR: /data/chroma
+      CAREERLENS_OBSERVABILITY__LOG_FORMAT: json
+      CAREERLENS_API__CORS_ORIGINS: http://localhost:8000
+      # Provider credentials come from the host environment or a .env file and
+      # are never baked into the image. Defaults to the deterministic fake
+      # provider so `docker compose up` works with no credentials at all.
+      CAREERLENS_LLM__PROVIDER: ${CAREERLENS_LLM__PROVIDER:-fake}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      CAREERLENS_API__API_KEYS: ${CAREERLENS_API__API_KEYS:-}
+    volumes:
+      - index-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/ready"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+    restart: unless-stopped
+    # Bounded so one container cannot exhaust a shared host. The embedding model
+    # is the memory floor at roughly 200 MB resident.
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2G
+
+volumes:
+  index-data:
